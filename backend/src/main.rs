@@ -335,6 +335,208 @@ async fn health() -> impl IntoResponse {
     Json(json!({"ok": true, "service": "black-shop-rust"}))
 }
 
+// ---------- /api/tg-auth ----------
+
+#[derive(Deserialize)]
+struct TgAuthReq {
+    #[serde(default, alias = "initData")]
+    init_data: String,
+}
+
+fn role_for_login(login: &str) -> &'static str {
+    match login {
+        "kokofrog" => "owner",
+        "nekto800" | "nekto610" => "manager",
+        "kotakbek" | "kotakbektuva" => "developer",
+        _ => "user",
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn gen_id() -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let addr = &n as *const _ as usize;
+    format!(
+        "{:08x}{:04x}{:012x}",
+        nanos as u32,
+        n as u16,
+        (nanos ^ (addr as u64)) & 0xffff_ffff_ffff
+    )
+}
+
+fn fnv_hash(salt: &str, value: &str) -> String {
+    let data = format!("{}::{}", salt, value);
+    let mut i: u32 = 2166136261;
+    let mut o: u32 = 16777619;
+    let mut u: u32 = 2135587861;
+    for ch in data.chars() {
+        let d = ch as u32;
+        i = i ^ d;
+        i = i.wrapping_mul(16777619);
+        o = o.wrapping_add(d).wrapping_mul(2246822507);
+        u = u ^ d;
+        u = u.wrapping_mul(2654435761);
+    }
+    u >>= 16;
+    i ^= u;
+    o ^= i;
+    o ^= o >> 13;
+    u ^= o >> 7;
+    i = i.wrapping_mul(668265261);
+    o = o.wrapping_mul(668265261);
+    u = u.wrapping_mul(2654435769);
+    format!("{:08x}{:08x}{:08x}", i, o, u)
+}
+
+async fn tg_auth(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<TgAuthReq>,
+) -> impl IntoResponse {
+    if body.init_data.is_empty() {
+        return Json(json!({"success": false, "message": "no init data"}));
+    }
+    let user: J = match &state.bot_token {
+        Some(token) => match validate_init_data(&body.init_data, token) {
+            Ok(u) => u,
+            Err(e) => return Json(json!({"success": false, "message": e})),
+        },
+        None => {
+            let mut found = None;
+            for part in body.init_data.split('&') {
+                let mut it = part.splitn(2, '=');
+                if it.next() == Some("user") {
+                    let v = it.next().unwrap_or("");
+                    if let Ok(u) = serde_json::from_str::<J>(&urldecode(v)) {
+                        found = Some(u);
+                    }
+                }
+            }
+            match found {
+                Some(u) => u,
+                None => return Json(json!({"success": false, "message": "no user"})),
+            }
+        }
+    };
+
+    let username = user
+        .get("username")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if username.is_empty() {
+        return Json(json!({"success": false, "message": "no username"}));
+    }
+    let login = username.to_lowercase();
+    let role = role_for_login(&login).to_string();
+    let nickname = {
+        let f = user
+            .get("first_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let l = user
+            .get("last_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let full = format!("{} {}", f, l).trim().to_string();
+        if full.is_empty() {
+            username.clone()
+        } else {
+            full
+        }
+    };
+
+    let conn = state.db.lock().await;
+    let now = now_ms();
+    let login_clone = login.clone();
+    let nickname_clone = nickname.clone();
+    let role_clone = role.clone();
+    let username_clone = username.clone();
+
+    let res: Result<J, String> = tokio::task::block_in_place(|| {
+        let existing: Option<(String, String, String)> = conn
+            .query_row(
+                "select id, nickname, role from shop_users where login = ?1 order by created_at desc limit 1",
+                [&login_clone],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        match existing {
+            Some((id, nick, cur_role)) => {
+                let final_role = if role_clone != "user" && role_clone != cur_role {
+                    let _ = conn.execute(
+                        "update shop_users set role = ?1, updated_at = ?2 where id = ?3",
+                        rusqlite::params![role_clone, now, id],
+                    );
+                    role_clone.clone()
+                } else {
+                    cur_role
+                };
+                let final_nick = if nick.is_empty() {
+                    nickname_clone.clone()
+                } else {
+                    nick
+                };
+                Ok(json!({
+                    "id": id,
+                    "login": login_clone,
+                    "nickname": final_nick,
+                    "contact": format!("@{}", username_clone),
+                    "role": final_role,
+                    "createdAt": now,
+                    "updatedAt": now
+                }))
+            }
+            None => {
+                let id = gen_id();
+                let pass = gen_id();
+                let hash = fnv_hash("blackshop-v4", &pass);
+                let _ = conn.execute(
+                    "insert into shop_users (id, login, nickname, contact, pass_hash, pass_salt, role, created_at, updated_at)
+                     values (?1, ?2, ?3, ?4, ?5, 'blackshop-v4', ?6, ?7, ?7)",
+                    rusqlite::params![
+                        id,
+                        login_clone,
+                        nickname_clone,
+                        format!("@{}", username_clone),
+                        hash,
+                        role_clone,
+                        now
+                    ],
+                );
+                Ok(json!({
+                    "id": id,
+                    "login": login_clone,
+                    "nickname": nickname_clone,
+                    "contact": format!("@{}", username_clone),
+                    "role": role_clone,
+                    "createdAt": now,
+                    "updatedAt": now
+                }))
+            }
+        }
+    });
+
+    match res {
+        Ok(u) => Json(json!({"success": true, "user": u})),
+        Err(message) => Json(json!({"success": false, "message": message})),
+    }
+}
+
 // ---------- schema & seed ----------
 
 fn init_db(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -502,6 +704,7 @@ async fn main() {
     let app = Router::new()
         .route("/api/db", post(api_db))
         .route("/api/sync", get(sync_get).post(sync_post))
+        .route("/api/tg-auth", post(tg_auth))
         .route("/api/health", get(health))
         .fallback_service(static_files)
         .with_state(state);
