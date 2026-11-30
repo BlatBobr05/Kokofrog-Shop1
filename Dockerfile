@@ -1,6 +1,5 @@
 # ---- Сборка Rust-сервера ----
-FROM rust:1.83-slim AS build
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
+FROM rust:1.83 AS build
 WORKDIR /build
 COPY backend/ ./backend/
 WORKDIR /build/backend
