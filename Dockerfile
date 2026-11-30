@@ -1,5 +1,5 @@
 # ---- Сборка Rust-сервера ----
-FROM rust:1.83 AS build
+FROM rust:1.86 AS build
 WORKDIR /build
 COPY backend/ ./backend/
 WORKDIR /build/backend
