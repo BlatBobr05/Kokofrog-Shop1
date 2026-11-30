@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Black Shop — магазин виртов и аккаунтов</title>
+    <script>window.injectInfo = { env: "PROD" };</script>
+    <script>window.publicPath = "./";</script>
+    <script id="app-manifest" type="application/json">
+{"navigationBar":{"visible":false,"title":"Black Shop — магазин виртов и аккаунтов","backgroundColor":"#0B0A0F","foregroundColor":"#E7E0EC"},"localStorage":true}
+    </script>
+    <link href="./material-icons.css" rel="stylesheet">
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="./telegram-bridge.js"></script>
+    <script defer src="base.js"></script>
+    <script defer src="./lingguang-shim.js"></script>
+    <script defer src="./sync-bridge.js"></script>
+    <script>// Black Shop theme picker
+(function(){
+  var NAMES={dark:'Тёмная',amoled:'AMOLED',light:'Бежевая',blue:'Голубая'};
+  var ORDER=['dark','amoled','light','blue'];
+  var DOTS={
+    dark:['#12140e','#b3d16e','#354a00'],
+    amoled:['#000000','#9ed26f','#1c1c1c'],
+    light:['#fafbf3','#4f6713','#d1ef8b'],
+    blue:['#d7e9fb','#3e6a14','#d9eec2']
+  };
+  function cur(){try{var t=localStorage.getItem('bs_theme');return (t==='light'||t==='blue'||t==='amoled')?t:'dark'}catch(e){return 'dark'}}
+  function apply(t){
+    try{localStorage.setItem('bs_theme',t)}catch(e){}
+    document.documentElement.setAttribute('data-theme',t);
+    var b=document.querySelector('[data-testid="menu-theme"] .m3-menu-badge');
+    if(b)b.textContent=NAMES[t];
+  }
+  window.__BS_themeName=function(){return NAMES[cur()]};
+  window.__BS_pickTheme=function(){
+    var old=document.querySelector('.bs-theme-backdrop');if(old)old.remove();
+    var back=document.createElement('div');back.className='bs-theme-backdrop';
+    var sheet=document.createElement('div');sheet.className='bs-theme-sheet';
+    sheet.innerHTML='<div class="bs-theme-grabber"></div><div class="bs-theme-title">Тема оформления</div>';
+    var c=cur();
+    ORDER.forEach(function(t){
+      var d=DOTS[t];
+      var row=document.createElement('button');row.type='button';
+      row.className='bs-theme-row'+(t===c?' bs-theme-row-on':'');
+      row.innerHTML='<span class="bs-theme-dots"><i style="background:'+d[0]+'"></i><i style="background:'+d[1]+'"></i><i style="background:'+d[2]+'"></i></span>'
+        +'<span class="bs-theme-name">'+NAMES[t]+'</span>'
+        +(t===c?'<span class="material-icons bs-theme-check">check_circle</span>':'<span class="bs-theme-spacer"></span>');
+      row.addEventListener('click',function(){apply(t);back.remove();});
+      sheet.appendChild(row);
+    });
+    back.appendChild(sheet);
+    back.addEventListener('click',function(e){if(e.target===back)back.remove();});
+    document.body.appendChild(back);
+  };
+  document.documentElement.setAttribute('data-theme',cur());
+})();</script>
+<script type="module" src="./index.js"></script>
+    <link rel="stylesheet" href="./index.css">
+</head>
+<body>
+    <div id="root"></div>
+</body>
+</html>
